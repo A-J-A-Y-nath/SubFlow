@@ -170,6 +170,29 @@ def cancel_invoice_route(invoice_id: int):
     return api_response(data=invoice.to_dict(), message="Invoice cancelled")
 
 
+@invoices_bp.route("/<int:invoice_id>/status", methods=["PATCH"])
+@role_required(ROLE_ADMIN, ROLE_STAFF)
+def update_invoice_status(invoice_id: int):
+    invoice = Invoice.query.get_or_404(invoice_id)
+    data = request.get_json(silent=True) or {}
+    new_status = data.get("status")
+    if not new_status:
+        return api_error("MISSING_FIELD", "status is required", status_code=422)
+    if new_status in ("posted", "issued"):
+        invoice, err = confirm_invoice(invoice, g.current_user)
+        if err:
+            return err
+        return api_response(data=invoice.to_dict(), message="Invoice posted successfully")
+    elif new_status == "cancelled":
+        invoice, err = cancel_invoice(invoice, g.current_user)
+        if err:
+            return err
+        return api_response(data=invoice.to_dict(), message="Invoice cancelled")
+    else:
+        return api_error("INVALID_STATUS", f"Unsupported status transition to '{new_status}'", status_code=422)
+
+
+
 @invoices_bp.route("/from-subscription/<int:subscription_id>", methods=["POST"])
 @role_required(ROLE_ADMIN, ROLE_STAFF)
 def generate_from_subscription(subscription_id: int):
