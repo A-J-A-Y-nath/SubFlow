@@ -1,4 +1,12 @@
 import os
+import sys
+from pathlib import Path
+
+# Ensure project root is in sys.path when running 'python backend/app.py' directly
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from flask import Flask, jsonify
 from backend.config import config_by_name
 from backend.extensions import db, migrate, jwt, cors

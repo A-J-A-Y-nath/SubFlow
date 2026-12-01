@@ -61,7 +61,18 @@ def list_invoices():
 
     status = request.args.get("status")
     if status and status.lower() != "all":
-        query = query.filter_by(status=status.lower())
+        statuses = [s.strip().lower() for s in status.split(",") if s.strip()]
+        if len(statuses) == 1:
+            query = query.filter(Invoice.status == statuses[0])
+        elif len(statuses) > 1:
+            query = query.filter(Invoice.status.in_(statuses))
+
+    payable = request.args.get("payable")
+    if payable and payable.lower() in ("true", "1"):
+        query = query.filter(
+            Invoice.status.in_(["posted", "partial", "overdue"]),
+            Invoice.balance_due > 0,
+        )
 
     subscription_id = request.args.get("subscription_id", type=int)
     if subscription_id:
@@ -137,6 +148,39 @@ def get_invoice(invoice_id: int):
     data["allocations"] = allocations_list
     data["payment_allocations"] = allocations_list
     return api_response(data=data, message="Invoice details retrieved")
+
+
+@invoices_bp.route("/<int:invoice_id>/payments", methods=["GET"])
+@role_required(ROLE_ADMIN, ROLE_STAFF, ROLE_CUSTOMER)
+def get_invoice_payments_alias(invoice_id: int):
+    """Alias for GET /payments/invoice/<invoice_id> used by frontend subflowService."""
+    from backend.models.payment import PaymentAllocation
+    invoice = Invoice.query.get_or_404(invoice_id)
+    user = g.current_user
+    if user.role == ROLE_CUSTOMER:
+        cid = _customer_id_for_user(user)
+        if invoice.customer_id != cid:
+            return api_error("FORBIDDEN", "Unauthorized access to invoice payments", status_code=403)
+
+    allocations = (
+        PaymentAllocation.query.filter_by(invoice_id=invoice.id)
+        .order_by(PaymentAllocation.created_at.desc())
+        .all()
+    )
+    result = [
+        {
+            "allocation_id": a.id,
+            "payment_id": a.payment_id,
+            "payment_number": a.payment.payment_number if a.payment else None,
+            "payment_method": a.payment.payment_method if a.payment else None,
+            "transaction_reference": a.payment.transaction_reference if a.payment else None,
+            "payment_date": a.payment.payment_date.isoformat() if a.payment and a.payment.payment_date else None,
+            "amount_allocated": float(a.amount_allocated),
+            "payment_status": a.payment.status if a.payment else None
+        }
+        for a in allocations
+    ]
+    return api_response(data=result, message="Invoice payment history retrieved")
 
 
 @invoices_bp.route("", methods=["POST"])
@@ -231,6 +275,8 @@ def generate_from_subscription(subscription_id: int):
         })
 
     try:
+        from backend.services.invoice_service import compute_invoice_totals
+        computed = compute_invoice_totals(lines)
         invoice = BillingService.create_invoice(
             customer_id=sub.customer_id,
             invoice_date=inv_date,
@@ -238,6 +284,7 @@ def generate_from_subscription(subscription_id: int):
             lines=lines,
             subscription_id=sub.id,
             quotation_id=sub.quotation_id,
+            tax_amount=computed["tax_amount"],
             status="posted",
             currency=sub.currency or "USD",
             payment_terms=f"Net {customer.payment_terms_days or 30}",

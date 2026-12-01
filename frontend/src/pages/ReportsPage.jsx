@@ -238,7 +238,7 @@ export function ReportsPage() {
                       </defs>
                       <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                       <XAxis dataKey="date" stroke="#64748b" fontSize={11} tickLine={false} />
-                      <YAxis stroke="#64748b" fontSize={11} tickLine={false} tickFormatter={(v) => `$${v}`} />
+                      <YAxis stroke="#64748b" fontSize={11} tickLine={false} tickFormatter={(v) => formatCurrency(v, summary.currency)} />
                       <Tooltip
                         contentStyle={{
                           backgroundColor: "#020617",
@@ -247,7 +247,7 @@ export function ReportsPage() {
                           fontSize: "12px",
                           color: "#fff"
                         }}
-                        formatter={(val) => [`$${val.toFixed(2)}`, "Revenue"]}
+                        formatter={(val) => [formatCurrency(val, summary.currency), "Revenue"]}
                       />
                       <Area
                         type="monotone"
@@ -310,7 +310,7 @@ export function ReportsPage() {
                             color: "#fff"
                           }}
                           formatter={(count, name, entry) => [
-                            `${count} statements ($${entry.payload.total_amount?.toFixed(2) || 0})`,
+                            `${count} statements (${formatCurrency(entry.payload.total_amount || 0, summary.currency)})`,
                             name
                           ]}
                         />
@@ -345,7 +345,7 @@ export function ReportsPage() {
                     <BarChart data={agingChartData} margin={{ top: 10, right: 10, left: -10, bottom: 20 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                       <XAxis dataKey="name" stroke="#64748b" fontSize={10} tickLine={false} interval={0} />
-                      <YAxis stroke="#64748b" fontSize={10} tickLine={false} tickFormatter={(v) => `$${v}`} />
+                      <YAxis stroke="#64748b" fontSize={10} tickLine={false} tickFormatter={(v) => formatCurrency(v, summary.currency)} />
                       <Tooltip
                         contentStyle={{
                           backgroundColor: "#020617",
@@ -355,7 +355,7 @@ export function ReportsPage() {
                           color: "#fff"
                         }}
                         formatter={(val, name, entry) => [
-                          `$${val.toFixed(2)} (${entry.payload.count} invoices)`,
+                          `${formatCurrency(val, summary.currency)} (${entry.payload.count} invoices)`,
                           "Outstanding"
                         ]}
                       />
@@ -423,7 +423,7 @@ export function ReportsPage() {
                       <BarChart data={paymentMethods} margin={{ top: 10, right: 10, left: -10, bottom: 20 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                         <XAxis dataKey="label" stroke="#64748b" fontSize={11} tickLine={false} interval={0} />
-                        <YAxis stroke="#64748b" fontSize={11} tickLine={false} tickFormatter={(v) => `$${v}`} />
+                        <YAxis stroke="#64748b" fontSize={11} tickLine={false} tickFormatter={(v) => formatCurrency(v, summary.currency)} />
                         <Tooltip
                           contentStyle={{
                             backgroundColor: "#020617",
@@ -433,7 +433,7 @@ export function ReportsPage() {
                             color: "#fff"
                           }}
                           formatter={(val, name, entry) => [
-                            `$${val.toFixed(2)} (${entry.payload.count} transactions)`,
+                            `${formatCurrency(val, summary.currency)} (${entry.payload.count} transactions)`,
                             "Revenue"
                           ]}
                         />

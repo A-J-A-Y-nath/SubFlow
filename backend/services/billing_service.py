@@ -183,7 +183,9 @@ class BillingService:
         payment_terms: str = "Net 30",
         notes: Optional[str] = None,
         status: str = "draft",
-        user_id: Optional[int] = None
+        user_id: Optional[int] = None,
+        billing_period_start: Optional[date] = None,
+        billing_period_end: Optional[date] = None,
     ) -> Invoice:
         customer = Customer.query.get(customer_id)
         if not customer:
@@ -220,7 +222,9 @@ class BillingService:
             balance_due=totals["total_amount"],
             currency=currency or customer.currency or "USD",
             payment_terms=payment_terms,
-            notes=notes
+            notes=notes,
+            billing_period_start=billing_period_start,
+            billing_period_end=billing_period_end,
         )
 
         for line_item in totals["lines"]:
@@ -313,7 +317,8 @@ class BillingService:
             existing_inv = Invoice.query.filter(
                 Invoice.subscription_id == sub.id,
                 Invoice.status != "cancelled",
-                Invoice.invoice_date == sub.next_billing_date
+                (Invoice.invoice_date == sub.next_billing_date)
+                | (Invoice.billing_period_start == sub.current_period_start)
             ).first()
 
             if existing_inv:
@@ -375,7 +380,9 @@ class BillingService:
                     currency=sub.currency or customer.currency or "USD",
                     payment_terms=f"Net {terms_days}",
                     notes=f"Recurring billing cycle: {sub.current_period_start.isoformat()} to {sub.current_period_end.isoformat()}",
-                    user_id=user_id
+                    user_id=user_id,
+                    billing_period_start=sub.current_period_start,
+                    billing_period_end=sub.current_period_end,
                 )
 
                 interval = plan.billing_interval if plan else "monthly"
@@ -441,6 +448,11 @@ def run_billing_cycle(as_of_date: date = None) -> dict:
     for sub in due_subs:
         processed += 1
         try:
+            already_existed = Invoice.query.filter_by(
+                subscription_id=sub.id,
+                billing_period_start=sub.current_period_start
+            ).first() is not None
+
             invoice, err = create_invoice_from_subscription(sub, as_of_date)
 
             if err:
@@ -451,15 +463,10 @@ def run_billing_cycle(as_of_date: date = None) -> dict:
                 })
                 continue
 
-            if invoice and invoice.subscription_id == sub.id:
-                existing_for_period = sum(
-                    1 for inv in sub.invoices
-                    if inv.billing_period_start == sub.current_period_start
-                )
-                if existing_for_period > 1:
-                    already_billed += 1
-                else:
-                    invoices_created += 1
+            if already_existed:
+                already_billed += 1
+            else:
+                invoices_created += 1
 
             plan = sub.plan
             new_start = sub.current_period_end

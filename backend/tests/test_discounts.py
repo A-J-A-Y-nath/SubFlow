@@ -142,3 +142,42 @@ def test_discount_api_endpoints(client, admin_token):
     )
     assert tog_res.status_code == 200
     assert tog_res.json["data"]["is_active"] is False
+
+    # Update endpoint properly updates value and discount_type
+    upd_res = client.put(
+        f"/api/v1/discounts/{disc_id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"discount_type": "fixed", "value": 40.0, "is_active": True}
+    )
+    assert upd_res.status_code == 200
+    assert upd_res.json["data"]["discount_type"] == "fixed"
+    assert upd_res.json["data"]["value"] == 40.0
+
+
+def test_billing_service_invoice_with_coupon_code(app_context, customer_user):
+    """BillingService.create_invoice with coupon_code should validate and increment usage."""
+    from datetime import date, timedelta
+    from backend.services.billing_service import BillingService
+
+    rule = DiscountRule(
+        code="BILL25",
+        name="Billing 25 Off",
+        discount_type="fixed",
+        value=Decimal("25.00"),
+        min_order_amount=Decimal("50.00"),
+        is_active=True
+    )
+    db.session.add(rule)
+    db.session.commit()
+
+    inv = BillingService.create_invoice(
+        customer_id=customer_user.customer_id,
+        invoice_date=date.today(),
+        due_date=date.today() + timedelta(days=15),
+        lines=[{"description": "Enterprise Plan", "quantity": 1, "unit_price": 100.00}],
+        coupon_code="BILL25",
+        status="posted",
+    )
+    assert inv.discount_amount == Decimal("25.00")
+    assert inv.total_amount == Decimal("75.00")
+    assert db.session.get(DiscountRule, rule.id).current_uses == 1

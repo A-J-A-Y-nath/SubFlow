@@ -145,6 +145,9 @@ export const subflowService = {
     const params = customerId ? { customer_id: customerId } : {};
     return api.get("/invoices/active-subscriptions", { params });
   },
+  async markOverdueInvoices() {
+    return api.post("/invoices/mark-overdue");
+  },
 
   // ── Billing ───────────────────────────────────────────────────────────────
   async runBillingCycle(asOfDate = null) {
@@ -156,6 +159,9 @@ export const subflowService = {
   },
 
   // ── Payments ──────────────────────────────────────────────────────────────
+  async getPaymentsSummary(params = {}) {
+    return api.get("/payments/summary", { params });
+  },
   async getPayments(params = {}) {
     return api.get("/payments", { params });
   },
@@ -165,8 +171,20 @@ export const subflowService = {
   async recordPayment(data) {
     return api.post("/payments", data);
   },
+  async payInvoice(data) {
+    return api.post("/payments/pay", data);
+  },
+  async updatePaymentStatus(paymentId, status, reason = null) {
+    return api.patch(`/payments/${paymentId}/status`, { status, reason });
+  },
+  async refundPayment(paymentId, reason = null) {
+    return api.post(`/payments/${paymentId}/refund`, { reason });
+  },
   async allocatePayment(paymentId, allocations) {
     return api.post(`/payments/${paymentId}/allocate`, { allocations });
+  },
+  async removePaymentAllocation(paymentId, allocationId) {
+    return api.delete(`/payments/${paymentId}/allocations/${allocationId}`);
   },
   async getInvoicePayments(invoiceId) {
     return api.get(`/invoices/${invoiceId}/payments`);

@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from "react";
-import { Plus, Trash2, Calendar, User } from "lucide-react";
+import { Plus, Trash2, Calendar, Tag } from "lucide-react";
 import Modal from "../../components/ui/Modal";
 import Input from "../../components/ui/Input";
 import Button from "../../components/ui/Button";
 import Alert from "../../components/common/Alert";
 import subflowService from "../../services/subflowService";
+import { formatCurrency } from "../../lib/utils";
 
 const TAX_RATE = 0.18;
 const emptyLine = () => ({ product_id: "", description: "", quantity: 1, unit_price: "", discount_percent: 0 });
@@ -19,8 +20,11 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
     invoice_date: new Date().toISOString().slice(0, 10),
     due_date: "",
     payment_terms: "",
+    coupon_code: "",
     notes: "",
   });
+  const [couponInfo, setCouponInfo] = useState(null);
+  const [couponErr, setCouponErr] = useState(null);
   const [lines, setLines] = useState([emptyLine()]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -63,6 +67,9 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
   const addLine = () => setLines((prev) => [...prev, emptyLine()]);
   const removeLine = (idx) => setLines((prev) => prev.filter((_, i) => i !== idx));
 
+  const selectedCustomer = customers.find((c) => String(c.id) === String(form.customer_id));
+  const activeCurrency = selectedCustomer?.currency || "USD";
+
   const totals = lines.reduce(
     (acc, l) => {
       const qty = parseFloat(l.quantity) || 0;
@@ -76,9 +83,39 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
     },
     { subtotal: 0, discount: 0 }
   );
-  const taxable = totals.subtotal - totals.discount;
+  const couponDisc = couponInfo?.calculated_discount ? parseFloat(couponInfo.calculated_discount) : 0;
+  const totalDiscount = totals.discount + couponDisc;
+  const taxable = Math.max(0, totals.subtotal - totalDiscount);
   const tax = taxable * TAX_RATE;
   const total = taxable + tax;
+
+  const handleApplyCoupon = async () => {
+    if (!form.coupon_code.trim()) return;
+    setCouponErr(null);
+    setCouponInfo(null);
+    try {
+      const eligible = Math.max(0, totals.subtotal - totals.discount);
+      const res = await subflowService.validateCoupon(form.coupon_code.trim(), { amount: eligible });
+      if (res.success) {
+        setCouponInfo(res.data);
+      }
+    } catch (err) {
+      setCouponErr(err.message || "Coupon is invalid.");
+    }
+  };
+
+  const handleCustomerSelect = (customerId) => {
+    const cust = customers.find((c) => String(c.id) === String(customerId));
+    let nextDue = form.due_date;
+    if (cust && form.invoice_date) {
+      const d = new Date(form.invoice_date);
+      d.setDate(d.getDate() + (cust.payment_terms_days || 30));
+      if (!isNaN(d.getTime())) {
+        nextDue = d.toISOString().slice(0, 10);
+      }
+    }
+    setForm({ ...form, customer_id: customerId, subscription_id: "", due_date: nextDue });
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -89,6 +126,7 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
         ...form,
         customer_id: parseInt(form.customer_id),
         subscription_id: form.subscription_id ? parseInt(form.subscription_id) : null,
+        coupon_code: form.coupon_code.trim() || undefined,
         lines: lines.map((l) => ({
           product_id: l.product_id ? parseInt(l.product_id) : null,
           description: l.description,
@@ -100,7 +138,9 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
       onSuccess?.(res.data);
       onClose();
       setLines([emptyLine()]);
-      setForm({ customer_id: "", subscription_id: "", invoice_date: new Date().toISOString().slice(0, 10), due_date: "", payment_terms: "", notes: "" });
+      setCouponInfo(null);
+      setCouponErr(null);
+      setForm({ customer_id: "", subscription_id: "", invoice_date: new Date().toISOString().slice(0, 10), due_date: "", payment_terms: "", coupon_code: "", notes: "" });
     } catch (err) {
       setError(err.message || "Failed to create invoice.");
     } finally {
@@ -127,7 +167,7 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">Customer *</label>
             <select className={selectClass} value={form.customer_id}
-              onChange={(e) => setForm({ ...form, customer_id: e.target.value, subscription_id: "" })} required>
+              onChange={(e) => handleCustomerSelect(e.target.value)} required>
               <option value="">Select customer…</option>
               {customers.map((c) => {
                 const label = c.company_name || c.contact_name || c.email || `Customer #${c.id}`;
@@ -217,10 +257,10 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
             {/* Totals */}
             <div className="px-3 py-3 bg-slate-800/40 border-t border-slate-700 grid grid-cols-2 gap-2 text-xs">
               {[
-                ["Subtotal", `₹${totals.subtotal.toFixed(2)}`],
-                ["Discount", `−₹${totals.discount.toFixed(2)}`],
-                ["18% GST",  `₹${tax.toFixed(2)}`],
-                ["Total",    `₹${total.toFixed(2)}`],
+                ["Subtotal", formatCurrency(totals.subtotal, activeCurrency)],
+                ["Discount", `−${formatCurrency(totalDiscount, activeCurrency)}`],
+                ["18% GST",  formatCurrency(tax, activeCurrency)],
+                ["Total",    formatCurrency(total, activeCurrency)],
               ].map(([label, value]) => (
                 <div key={label} className="flex justify-between col-span-1">
                   <span className={`text-slate-400 ${label === "Total" ? "font-semibold text-white" : ""}`}>{label}:</span>
@@ -229,6 +269,35 @@ export function CreateInvoiceModal({ isOpen, onClose, onSuccess }) {
               ))}
             </div>
           </div>
+        </div>
+
+        {/* Coupon Code */}
+        <div className="space-y-1.5">
+          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
+            Promo / Coupon Code (optional)
+          </label>
+          <div className="flex gap-2">
+            <Input
+              icon={Tag}
+              placeholder="e.g. SAVE20"
+              value={form.coupon_code}
+              onChange={(e) => {
+                setForm({ ...form, coupon_code: e.target.value.toUpperCase() });
+                setCouponInfo(null);
+                setCouponErr(null);
+              }}
+              className="flex-1"
+            />
+            <Button type="button" variant="outline" size="sm" onClick={handleApplyCoupon}>
+              Validate
+            </Button>
+          </div>
+          {couponErr && <p className="text-[11px] text-rose-400">{couponErr}</p>}
+          {couponInfo && (
+            <p className="text-[11px] text-emerald-400">
+              Coupon {couponInfo.code} applied: −{formatCurrency(couponInfo.calculated_discount, activeCurrency)}
+            </p>
+          )}
         </div>
 
         {/* Notes */}

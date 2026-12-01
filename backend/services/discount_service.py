@@ -95,6 +95,31 @@ class DiscountService:
         final_discount = min(calc_discount, order_amount_dec)
         return True, final_discount, rule, None
 
+    @classmethod
+    def validate_coupon(
+        cls,
+        code: str,
+        eligible_amount: Decimal | float | int = Decimal("0.00"),
+        customer_id: Optional[int] = None,
+        plan_code: Optional[str] = None,
+    ) -> dict:
+        """
+        Dict-returning wrapper around validate_and_calculate_discount
+        for BillingService compatibility.
+        """
+        valid, discount_amount, rule, err_msg = cls.validate_and_calculate_discount(
+            code=code,
+            eligible_amount=eligible_amount,
+            plan_code=plan_code,
+        )
+        return {
+            "valid": valid,
+            "discount_amount": discount_amount,
+            "discount": rule.to_dict() if rule else None,
+            "rule": rule,
+            "message": err_msg or "Valid",
+        }
+
     @staticmethod
     def record_usage(rule_id: int) -> bool:
         """
@@ -107,3 +132,8 @@ class DiscountService:
             return False
         rule.current_uses = rule.current_uses + 1
         return True
+
+    @classmethod
+    def record_coupon_usage(cls, rule_id: int, invoice_id: Optional[int] = None) -> bool:
+        """Alias for record_usage used by BillingService."""
+        return cls.record_usage(rule_id)

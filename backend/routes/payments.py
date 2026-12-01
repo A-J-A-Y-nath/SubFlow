@@ -18,8 +18,28 @@ def _get_customer_id_for_current_user() -> int | None:
     if not hasattr(g, "current_user") or not g.current_user:
         return None
     if g.current_user.role == ROLE_CUSTOMER:
-        return g.current_user.customer_profile.id if g.current_user.customer_profile else -1
+        if g.current_user.customer_profile:
+            return g.current_user.customer_profile.id
+        linked = Customer.query.filter_by(user_id=g.current_user.id).first()
+        return linked.id if linked else -1
     return None
+
+
+@payments_bp.route("/summary", methods=["GET"])
+@role_required(ROLE_ADMIN, ROLE_STAFF, ROLE_CUSTOMER)
+def get_payments_summary():
+    """
+    Return aggregate payment KPIs (total collected, pending, unallocated, average receipt).
+    Strictly scoped to own customer for customer users.
+    """
+    cust_id_override = _get_customer_id_for_current_user()
+    if cust_id_override is not None:
+        customer_id = cust_id_override
+    else:
+        customer_id = request.args.get("customer_id", type=int)
+
+    stats = PaymentService.get_overview_stats(customer_id=customer_id)
+    return api_response(data=stats, message="Payment summary retrieved successfully")
 
 
 @payments_bp.route("", methods=["GET"])
@@ -49,7 +69,7 @@ def list_payments():
     if payment_method and payment_method.lower() != "all":
         query = query.filter_by(payment_method=payment_method.lower())
 
-    # Search filter (payment_number, transaction_reference, customer name)
+    # Search filter (payment_number, transaction_reference, customer name/email)
     search = request.args.get("search", "").strip()
     if search:
         search_pattern = f"%{search}%"
@@ -57,7 +77,8 @@ def list_payments():
             or_(
                 Payment.payment_number.ilike(search_pattern),
                 Payment.transaction_reference.ilike(search_pattern),
-                Customer.company_name.ilike(search_pattern)
+                Customer.company_name.ilike(search_pattern),
+                Customer.contact_name.ilike(search_pattern),
             )
         )
 
@@ -96,11 +117,13 @@ def record_payment():
         return api_error(code="VALIDATION_ERROR", message="Customer ID is required", status_code=422)
 
     amount = data.get("amount")
-    if amount is None:
+    if amount is None or amount == "":
         return api_error(code="VALIDATION_ERROR", message="Payment amount is required", status_code=422)
 
     try:
         p_date = datetime.fromisoformat(data["payment_date"]) if data.get("payment_date") else datetime.now(timezone.utc)
+        if p_date.tzinfo is None:
+            p_date = p_date.replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
         return api_error(code="INVALID_DATE", message="Invalid payment_date format", status_code=422)
 
@@ -112,9 +135,9 @@ def record_payment():
             status=data.get("status") or "completed",
             payment_date=p_date,
             transaction_reference=data.get("transaction_reference"),
-            invoice_id=data.get("invoice_id"),
+            invoice_id=int(data["invoice_id"]) if data.get("invoice_id") else None,
             notes=data.get("notes"),
-            currency=data.get("currency") or "USD",
+            currency=data.get("currency"),
             user_id=g.current_user.id
         )
         db.session.commit()
@@ -122,6 +145,148 @@ def record_payment():
             data=PaymentService.get_payment_summary(payment.id),
             message="Payment recorded successfully",
             status_code=201
+        )
+    except ValueError as ve:
+        db.session.rollback()
+        return api_error(code="VALIDATION_ERROR", message=str(ve), status_code=422)
+    except Exception as e:
+        db.session.rollback()
+        return api_error(code="PAYMENT_ERROR", message=str(e), status_code=500)
+
+
+@payments_bp.route("/pay", methods=["POST"])
+@role_required(ROLE_ADMIN, ROLE_STAFF, ROLE_CUSTOMER)
+def pay_invoice():
+    """
+    Self-service or staff invoice payment endpoint.
+    Allows customers to pay their own posted/partial/overdue invoices directly.
+    Expects: { "invoice_id": int, "amount": number (optional, defaults to balance_due),
+               "payment_method": str, "transaction_reference": str, "notes": str }
+    """
+    data = request.get_json(silent=True) or {}
+    invoice_id = data.get("invoice_id")
+    if not invoice_id:
+        return api_error(code="VALIDATION_ERROR", message="invoice_id is required", status_code=422)
+
+    invoice = db.session.get(Invoice, int(invoice_id))
+    if not invoice:
+        return api_error(code="NOT_FOUND", message="Invoice not found", status_code=404)
+
+    cust_id = _get_customer_id_for_current_user()
+    if cust_id is not None and invoice.customer_id != cust_id:
+        return api_error(code="FORBIDDEN", message="You are not authorized to pay this invoice", status_code=403)
+
+    if invoice.status in ("draft", "cancelled"):
+        return api_error(
+            code="INVALID_STATUS",
+            message=f"Cannot pay a {invoice.status} invoice",
+            status_code=422
+        )
+
+    balance_due = Decimal(str(invoice.balance_due or 0))
+    if balance_due <= Decimal("0.00") or invoice.status == "paid":
+        return api_error(code="ALREADY_PAID", message="This invoice is already fully paid", status_code=422)
+
+    amount = data.get("amount")
+    if amount is None or amount == "":
+        amount = balance_due
+    else:
+        try:
+            amt_dec = Decimal(str(amount))
+        except Exception:
+            return api_error(code="VALIDATION_ERROR", message="Invalid payment amount", status_code=422)
+        if amt_dec <= Decimal("0.00"):
+            return api_error(code="VALIDATION_ERROR", message="Payment amount must be greater than zero", status_code=422)
+        if amt_dec > balance_due:
+            return api_error(
+                code="VALIDATION_ERROR",
+                message=f"Payment amount ({amt_dec}) cannot exceed invoice balance due ({balance_due})",
+                status_code=422
+            )
+
+    # Customers always record direct settled payments as completed (or pending for bank_transfer if requested, default completed)
+    method = (data.get("payment_method") or "credit_card").lower().strip()
+    if g.current_user.role == ROLE_CUSTOMER:
+        status = "completed"
+    else:
+        status = (data.get("status") or "completed").lower().strip()
+
+    try:
+        payment = PaymentService.record_payment(
+            customer_id=invoice.customer_id,
+            amount=amount,
+            payment_method=method,
+            status=status,
+            payment_date=datetime.now(timezone.utc),
+            transaction_reference=data.get("transaction_reference"),
+            invoice_id=invoice.id,
+            notes=data.get("notes") or f"Payment for {invoice.invoice_number}",
+            currency=invoice.currency,
+            user_id=g.current_user.id
+        )
+        db.session.commit()
+        return api_response(
+            data={
+                "payment": PaymentService.get_payment_summary(payment.id),
+                "invoice": db.session.get(Invoice, invoice.id).to_dict(),
+            },
+            message=f"Payment {payment.payment_number} recorded for {invoice.invoice_number}",
+            status_code=201
+        )
+    except ValueError as ve:
+        db.session.rollback()
+        return api_error(code="VALIDATION_ERROR", message=str(ve), status_code=422)
+    except Exception as e:
+        db.session.rollback()
+        return api_error(code="PAYMENT_ERROR", message=str(e), status_code=500)
+
+
+@payments_bp.route("/<int:payment_id>/status", methods=["PATCH"])
+@role_required(ROLE_ADMIN, ROLE_STAFF)
+def update_payment_status(payment_id: int):
+    """
+    Update payment status (e.g. pending -> completed/failed, completed -> refunded).
+    Automatically allocates linked invoice on completion, or reverses allocations on refund.
+    """
+    data = request.get_json(silent=True) or {}
+    new_status = data.get("status")
+    if not new_status:
+        return api_error(code="VALIDATION_ERROR", message="status is required", status_code=422)
+
+    try:
+        payment = PaymentService.update_payment_status(
+            payment_id=payment_id,
+            new_status=new_status,
+            reason=data.get("reason"),
+            user_id=g.current_user.id
+        )
+        return api_response(
+            data=PaymentService.get_payment_summary(payment.id),
+            message=f"Payment status updated to '{payment.status}'"
+        )
+    except ValueError as ve:
+        db.session.rollback()
+        return api_error(code="VALIDATION_ERROR", message=str(ve), status_code=422)
+    except Exception as e:
+        db.session.rollback()
+        return api_error(code="PAYMENT_ERROR", message=str(e), status_code=500)
+
+
+@payments_bp.route("/<int:payment_id>/refund", methods=["POST"])
+@role_required(ROLE_ADMIN, ROLE_STAFF)
+def refund_payment(payment_id: int):
+    """Convenience endpoint to refund a completed payment and reverse its invoice allocations."""
+    data = request.get_json(silent=True) or {}
+    try:
+        payment = PaymentService.update_payment_status(
+            payment_id=payment_id,
+            new_status="refunded",
+            reason=data.get("reason") or "Refunded by staff",
+            user_id=g.current_user.id
+        )
+        return api_response(
+            data=PaymentService.get_payment_summary(payment.id),
+            message=f"Payment {payment.payment_number} refunded and invoice balances reconciled"
         )
     except ValueError as ve:
         db.session.rollback()
@@ -150,6 +315,27 @@ def allocate_payment(payment_id: int):
             user_id=g.current_user.id
         )
         return api_response(data=result, message="Payment successfully allocated")
+    except ValueError as ve:
+        db.session.rollback()
+        return api_error(code="ALLOCATION_ERROR", message=str(ve), status_code=422)
+    except Exception as e:
+        db.session.rollback()
+        return api_error(code="INTERNAL_SERVER_ERROR", message=str(e), status_code=500)
+
+
+@payments_bp.route("/<int:payment_id>/allocations/<int:allocation_id>", methods=["DELETE"])
+@role_required(ROLE_ADMIN, ROLE_STAFF)
+def remove_allocation(payment_id: int, allocation_id: int):
+    """
+    Removes an individual payment allocation and recalculates the affected invoice's balance and status.
+    """
+    try:
+        summary = PaymentService.remove_allocation(
+            payment_id=payment_id,
+            allocation_id=allocation_id,
+            user_id=g.current_user.id
+        )
+        return api_response(data=summary, message="Allocation removed and invoice reconciled")
     except ValueError as ve:
         db.session.rollback()
         return api_error(code="ALLOCATION_ERROR", message=str(ve), status_code=422)

@@ -160,6 +160,41 @@ def update_discount(discount_id: int):
         rule.name = str(data["name"]).strip()
     if "description" in data:
         rule.description = data["description"]
+    if "discount_type" in data:
+        disc_type = (data.get("discount_type") or "").lower().strip()
+        if disc_type not in ("percentage", "fixed"):
+            return api_error(code="VALIDATION_ERROR", message="discount_type must be 'percentage' or 'fixed'", status_code=422)
+        rule.discount_type = disc_type
+    if "value" in data:
+        try:
+            val = Decimal(str(data["value"]))
+            if val <= Decimal("0.00"):
+                return api_error(code="VALIDATION_ERROR", message="Discount value must be greater than zero", status_code=422)
+            if rule.discount_type == "percentage" and val > Decimal("100.00"):
+                return api_error(code="VALIDATION_ERROR", message="Percentage discount cannot exceed 100%", status_code=422)
+            rule.value = val
+        except Exception:
+            return api_error(code="VALIDATION_ERROR", message="Invalid discount value", status_code=422)
+    if "valid_from" in data:
+        if data["valid_from"]:
+            try:
+                vf = datetime.fromisoformat(data["valid_from"])
+                rule.valid_from = vf if vf.tzinfo else vf.replace(tzinfo=timezone.utc)
+            except Exception:
+                return api_error(code="INVALID_DATE", message="Invalid valid_from timestamp", status_code=422)
+        else:
+            rule.valid_from = None
+    if "valid_to" in data:
+        if data["valid_to"]:
+            try:
+                vt = datetime.fromisoformat(data["valid_to"])
+                rule.valid_to = vt if vt.tzinfo else vt.replace(tzinfo=timezone.utc)
+            except Exception:
+                return api_error(code="INVALID_DATE", message="Invalid valid_to timestamp", status_code=422)
+        else:
+            rule.valid_to = None
+    if rule.valid_from and rule.valid_to and rule.valid_to < rule.valid_from:
+        return api_error(code="INVALID_DATE_RANGE", message="valid_to date cannot be earlier than valid_from date", status_code=422)
     if "is_active" in data:
         rule.is_active = bool(data["is_active"])
     if "max_uses" in data:

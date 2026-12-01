@@ -195,8 +195,8 @@ def create_product():
             )
             db.session.add(variant)
 
-    db.session.commit()
     _log_audit("PRODUCT_CREATED", "Product", str(product.id), new_values=product.to_dict())
+    db.session.commit()
 
     return api_response(
         data=product.to_dict(),

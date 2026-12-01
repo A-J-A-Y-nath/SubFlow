@@ -202,6 +202,31 @@ def create_invoice_manual(data: dict, current_user) -> tuple[Invoice | None, tup
 
     totals = compute_invoice_totals(lines_data)
     subscription_id = data.get("subscription_id")
+    coupon_code = (data.get("coupon_code") or "").strip()
+    applied_rule = None
+
+    if coupon_code:
+        from backend.services.discount_service import DiscountService
+        from backend.models.subscription import Subscription as SubModel
+        plan_code = None
+        if subscription_id:
+            sub_obj = db.session.get(SubModel, subscription_id)
+            if sub_obj and sub_obj.plan:
+                plan_code = sub_obj.plan.code
+        eligible_after_lines = (totals["subtotal"] - totals["discount_amount"]).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        valid, extra_disc, rule, err_msg = DiscountService.validate_and_calculate_discount(
+            code=coupon_code,
+            eligible_amount=eligible_after_lines,
+            plan_code=plan_code,
+        )
+        if not valid:
+            return None, api_error("INVALID_COUPON", err_msg or "Invalid coupon code", status_code=422)
+        applied_rule = rule
+        totals["discount_amount"] = (totals["discount_amount"] + extra_disc).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        taxable = max(Decimal("0.00"), totals["subtotal"] - totals["discount_amount"]).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        totals["tax_amount"] = (taxable * TAX_RATE).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        totals["total_amount"] = (taxable + totals["tax_amount"]).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        totals["balance_due"] = totals["total_amount"]
 
     invoice = Invoice(
         invoice_number=_next_number(),
@@ -239,6 +264,9 @@ def create_invoice_manual(data: dict, current_user) -> tuple[Invoice | None, tup
 
     db.session.add(invoice)
     db.session.flush()
+    if applied_rule:
+        from backend.services.discount_service import DiscountService
+        DiscountService.record_usage(applied_rule.id)
     _audit(current_user.id, "CREATE", "invoice", invoice.id, {"number": invoice.invoice_number})
     db.session.commit()
     return invoice, None
@@ -278,31 +306,11 @@ def cancel_invoice(invoice: Invoice, current_user) -> tuple[Invoice | None, tupl
 
 def update_invoice_payment_status(invoice: Invoice) -> Invoice:
     """
-    Recompute amount_paid and balance_due from committed payment allocations.
-    Called by Member 4 (payment service) after recording an allocation.
+    Recompute amount_paid and balance_due from committed completed payment allocations.
     Sets status to 'paid', 'partial', or 'posted'/'overdue' accordingly.
     """
-    total_allocated = sum(
-        Decimal(str(pa.allocated_amount))
-        for pa in invoice.payment_allocations
-        if pa.allocated_amount
-    )
-    total_allocated = total_allocated.quantize(Decimal("0.01"), ROUND_HALF_UP)
-    total = Decimal(str(invoice.total_amount))
-    balance = (total - total_allocated).quantize(Decimal("0.01"), ROUND_HALF_UP)
-
-    invoice.amount_paid = total_allocated
-    invoice.balance_due = max(balance, Decimal("0.00"))
-
-    if total_allocated >= total:
-        invoice.status = "paid"
-    elif total_allocated > 0:
-        invoice.status = "partial"
-    else:
-        # Revert to overdue if past due, otherwise posted
-        if invoice.status not in ("draft", "cancelled"):
-            invoice.status = "overdue" if date.today() > invoice.due_date else "posted"
-
+    from backend.services.payment_service import PaymentService
+    PaymentService.reconcile_invoice(invoice)
     db.session.commit()
     return invoice
 

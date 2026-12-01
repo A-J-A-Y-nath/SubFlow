@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Receipt, Plus, RefreshCw, Zap } from "lucide-react";
+import { Receipt, Plus, RefreshCw, Zap, AlertTriangle } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 import subflowService from "../services/subflowService";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "../components/ui/Table";
@@ -79,6 +79,30 @@ export function InvoicesPage() {
     }
   };
 
+  const handleMarkOverdue = async () => {
+    setIsBillingRunning(true);
+    setBillingMsg(null);
+    try {
+      const res = await subflowService.markOverdueInvoices();
+      const count = res.data?.marked_overdue ?? 0;
+      setBillingMsg(`Overdue check complete: ${count} invoice(s) marked overdue.`);
+      fetchInvoices();
+    } catch (err) {
+      setBillingMsg(`Overdue check failed: ${err.message}`);
+    } finally {
+      setIsBillingRunning(false);
+    }
+  };
+
+  const handleDetailRefresh = useCallback(() => {
+    fetchInvoices();
+    if (selectedInv) {
+      subflowService.getInvoiceById(selectedInv.id)
+        .then((res) => { if (res.success && res.data) setSelectedInv(res.data); })
+        .catch(() => setSelectedInv(null));
+    }
+  }, [fetchInvoices, selectedInv]);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -100,10 +124,16 @@ export function InvoicesPage() {
             <RefreshCw className="w-4 h-4" />
           </button>
           {isAdmin && (
-            <Button variant="outline" size="sm" onClick={handleRunBilling} isLoading={isBillingRunning}>
-              <Zap className="w-4 h-4 mr-1.5" />
-              {isBillingRunning ? "Running…" : "Run Billing Cycle"}
-            </Button>
+            <>
+              <Button variant="outline" size="sm" onClick={handleMarkOverdue} disabled={isBillingRunning}>
+                <AlertTriangle className="w-4 h-4 mr-1.5 text-amber-400" />
+                Check Overdue
+              </Button>
+              <Button variant="outline" size="sm" onClick={handleRunBilling} isLoading={isBillingRunning}>
+                <Zap className="w-4 h-4 mr-1.5" />
+                {isBillingRunning ? "Running…" : "Run Billing Cycle"}
+              </Button>
+            </>
           )}
           {isAdminOrStaff && (
             <Button variant="primary" size="sm" onClick={() => setShowCreate(true)}>
@@ -230,7 +260,7 @@ export function InvoicesPage() {
         onClose={() => setSelectedInv(null)}
         invoice={selectedInv}
         isAdminOrStaff={isAdminOrStaff}
-        onRefresh={() => { fetchInvoices(); setSelectedInv(null); }}
+        onRefresh={handleDetailRefresh}
       />
     </div>
   );

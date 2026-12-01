@@ -39,6 +39,17 @@ class Payment(db.Model):
     allocations = db.relationship("PaymentAllocation", back_populates="payment", cascade="all, delete-orphan")
 
     def to_dict(self) -> dict:
+        from decimal import Decimal
+        amount_dec = Decimal(str(self.amount or 0))
+        if self.status == "completed" and self.allocations:
+            allocated_dec = sum(
+                (Decimal(str(a.amount_allocated or 0)) for a in self.allocations),
+                Decimal("0.00")
+            )
+        else:
+            allocated_dec = Decimal("0.00")
+        unallocated_dec = max(Decimal("0.00"), amount_dec - allocated_dec) if self.status == "completed" else Decimal("0.00")
+
         return {
             "id": self.id,
             "payment_number": self.payment_number,
@@ -46,7 +57,9 @@ class Payment(db.Model):
             "customer_name": (self.customer.company_name or self.customer.contact_name or self.customer.email) if self.customer else None,
             "invoice_id": self.invoice_id,
             "invoice_number": self.invoice.invoice_number if self.invoice else None,
-            "amount": float(self.amount) if self.amount is not None else 0.0,
+            "amount": float(amount_dec),
+            "allocated_amount": float(allocated_dec),
+            "unallocated_amount": float(unallocated_dec),
             "currency": self.currency,
             "payment_method": self.payment_method,
             "status": self.status,
